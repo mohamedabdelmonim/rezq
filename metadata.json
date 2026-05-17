@@ -1,0 +1,11 @@
+{
+  "name": "Rezq",
+  "description": "A modern mobile marketplace for Sudan optimized for low internet speed and simple usage, featuring Starlink devices, electronics, cars, and more.",
+  "requestFramePermissions": [
+    "camera",
+    "geolocation"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

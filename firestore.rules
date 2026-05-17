@@ -1,0 +1,105 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global helpers
+    function isValidId(id) { return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$'); }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    function isOwner(userId) { return isSignedIn() && request.auth.uid == userId; }
+    
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    match /_connection_test/{id} {
+      allow read: if true;
+    }
+
+    // User Profiles
+    match /users/{userId} {
+      allow read: if isSignedIn();
+      allow create: if isOwner(userId) && isValidUser(incoming());
+      allow update: if isOwner(userId) && (
+        (isValidUser(incoming()) && incoming().diff(existing()).affectedKeys().hasAny(['displayName', 'photoURL', 'favorites', 'verificationStatus', 'documentType']))
+        ||
+        (incoming().diff(existing()).affectedKeys().hasAny(['favorites', 'verificationStatus']))
+      );
+      
+      function isValidUser(data) {
+        return data.keys().hasAll(['uid', 'phoneNumber', 'displayName', 'createdAt', 'isVerified', 'role', 'favorites'])
+          && data.uid == request.auth.uid
+          && data.phoneNumber is string
+          && data.displayName is string
+          && data.createdAt is int
+          && data.isVerified is bool
+          && data.role in ['user', 'admin']
+          && data.favorites is list;
+      }
+    }
+
+    // Marketplace Listings
+    match /listings/{listingId} {
+      allow read: if true; // Public marketplace
+      allow create: if isSignedIn() && isValidListing(incoming()) && incoming().sellerId == request.auth.uid;
+      allow update: if isSignedIn() && (
+        // Seller editing their listing
+        (isOwner(incoming().sellerId) && isValidListing(incoming()) && incoming().sellerId == existing().sellerId)
+        ||
+        // Anyone incrementing views
+        (incoming().diff(existing()).affectedKeys().hasOnly(['views']))
+        ||
+        // Admin actions
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin')
+      );
+      allow delete: if isSignedIn() && (
+        isOwner(resource.data.sellerId) 
+        || (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin')
+      );
+
+      function isValidListing(data) {
+        return data.keys().hasAll(['sellerId', 'title', 'price', 'category', 'location', 'whatsapp', 'createdAt', 'status', 'images', 'isFeatured', 'views', 'sellerName'])
+          && data.title is string && data.title.size() <= 200
+          && data.price is number
+          && data.category is string
+          && data.location is string
+          && data.whatsapp is string
+          && data.status in ['active', 'sold', 'deleted', 'spam']
+          && data.images is list && data.images.size() <= 10
+          && data.views is int;
+      }
+    }
+
+    // Chats
+    match /chats/{chatId} {
+      allow read: if isSignedIn() && request.auth.uid in resource.data.participants;
+      allow create: if isSignedIn() && request.auth.uid in incoming().participants;
+      allow update: if isSignedIn() && request.auth.uid in existing().participants 
+        && incoming().diff(existing()).affectedKeys().hasAny(['lastMessage', 'lastTimestamp', 'unreadCount']);
+
+      match /messages/{messageId} {
+        allow read: if isSignedIn() && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants;
+        allow create: if isSignedIn() && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants
+          && incoming().senderId == request.auth.uid;
+      }
+    }
+
+    // Notifications
+    match /notifications/{notificationId} {
+      allow read: if isOwner(resource.data.userId);
+      allow create: if false; // System only? Or triggered by actions. For this app, let's allow service-level mock
+      allow update: if isOwner(existing().userId) && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+    }
+
+    // Verification Requests
+    match /verification_requests/{requestId} {
+      allow read: if isSignedIn() && (
+        isOwner(resource.data.userId) 
+        || (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin')
+      );
+      allow create: if isSignedIn() && isOwner(incoming().userId) && incoming().status == 'pending';
+      allow update: if isSignedIn() && (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin');
+    }
+  }
+}
